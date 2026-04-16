@@ -1,78 +1,99 @@
 import requests
 import json
 import os
+import sys
 from datetime import datetime
 
 # ================= 配置区 =================
-# 使用字典定义多个需要监控的网站：{"自定义名称": "网址"}
+# 1. 待监控网站字典
 TARGET_URLS = {
     "91": "https://73806844.gallons74.vip/sFDbCYTmLK.php/index/login",
-    "果六郎": "https://sys.gllguoliulang.com/store/login/index.html"
+    "果六郎": "https://sys.gllguoliulang.com/store/login/index.html",
+    # "测试": "http://journals.atree.org/"
 }
 
-# 从环境变量读取 Webhook 链接 (GitHub Actions 安全方案)
-# 如果你在自己服务器上跑，且代码不公开，也可以直接在这里写死：DINGTALK_WEBHOOK = "https://..."
-DINGTALK_WEBHOOK = os.environ.get("DINGTALK_WEBHOOK") 
+# 2. 超时阈值（秒）
+TIMEOUT_LIMIT = 10
+
+# 3. 钉钉机器人配置
+# 注意：安全设置中请务必添加关键词“网站状态”，否则会发送失败
+DINGTALK_WEBHOOK = "https://oapi.dingtalk.com/robot/send?access_token=4132d07cd180a01dc5cf86d1095c65f9f357e59e77c11f0f9e631287f2ba5acb"
 # ==========================================
 
-def check_websites(urls_dict):
-    """遍历检查所有网站状态，并生成 Markdown 格式的报告摘要"""
-    results = []
-    success_count = 0
-    error_count = 0
-    
-    for name, url in urls_dict.items():
-        try:
-            # 设置 10 秒超时，防止某个死站卡住整个脚本
-            response = requests.get(url, timeout=10)
-            if response.status_code == 200:
-                results.append(f"- **{name}**：✅ 正常 ")
-                success_count += 1
-            else:
-                results.append(f"- **{name}**：⚠️ 异常 (状态码: {response.status_code}) ")
-                error_count += 1
-        except requests.exceptions.RequestException as e:
-            # 捕获网络错误、超时等异常
-            results.append(f"- **{name}**：❌ 失联 (无法访问) ")
-            error_count += 1
-            
-    # 组装最终的 Markdown 文本
-    report_text = f"**巡检总计**: {len(urls_dict)} 个站点\n\n"
-    report_text += f"**正常**: {success_count} 个 | **异常/失联**: {error_count} 个\n\n"
-    report_text += "---\n\n"  # Markdown 分割线
-    report_text += "\n".join(results)
-    
-    return report_text
+def logger(msg):
+    """带时间的日志输出，确保能实时看到运行进度"""
+    now = datetime.now().strftime('%H:%M:%S')
+    print(f"[{now}] {msg}", flush=True)
 
-def send_dingtalk_msg(content):
-    """发送 Markdown 格式消息到钉钉"""
+def monitor():
+    logger("开始执行巡检任务...")
+    
+    results = []
+    alive_count = 0
+    timeout_count = 0
+    fail_count = 0
+
+    for name, url in TARGET_URLS.items():
+        logger(f"正在检测: {name} ({url})...")
+        try:
+            # timeout=(连接超时, 读取超时)
+            start_time = datetime.now()
+            # 我们只需获取响应头即可判定存活，提高速度
+            response = requests.get(url, timeout=(5, TIMEOUT_LIMIT), stream=True, verify=False)
+            duration = (datetime.now() - start_time).total_seconds()
+            
+            logger(f"成功: {name} 耗时 {duration:.2f}s")
+            results.append(f"- **{name}**：✅ 存活 (耗时 {duration:.2f}s)")
+            alive_count += 1
+            
+        except requests.exceptions.Timeout:
+            logger(f"警告: {name} 响应超过 {TIMEOUT_LIMIT}秒")
+            results.append(f"- **{name}**：⏳ **超时** (超过{TIMEOUT_LIMIT}s未响应)")
+            timeout_count += 1
+        except Exception as e:
+            logger(f"错误: {name} 无法访问 ({str(e)})")
+            results.append(f"- **{name}**：❌ **失败** (无法建立连接)")
+            fail_count += 1
+
+    # 构造 Markdown 报告
+    report = f"### 🌐 网站状态巡检报告\n" \
+             f"> **检测时间**：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n" \
+             f"> **判定阈值**：{TIMEOUT_LIMIT}s\n\n" \
+             f"**概览**：正常:{alive_count} | 超时:{timeout_count} | 失败:{fail_count}\n\n" \
+             f"---\n" + "\n".join(results)
+    
+    return report
+
+def send_to_dingtalk(content):
     if not DINGTALK_WEBHOOK:
-        print("未检测到 DINGTALK_WEBHOOK 环境变量。")
-        print("=== 模拟输出通知内容 ===")
-        print(content)
+        logger("错误：未找到 DINGTALK_WEBHOOK 环境变量，取消推送。")
         return
-        
+
     headers = {'Content-Type': 'application/json'}
-    data = {
+    payload = {
         "msgtype": "markdown",
         "markdown": {
-            # 注意：如果钉钉机器人安全设置了自定义关键字“网站状态”，这里必须包含该词
-            "title": "网站状态巡检报告", 
-            "text": f"### 🌐 【网站状态巡检报告】\n"
-                    f"> **时间**：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
-                    f"{content}"
+            "title": "网站状态巡检", # 必须包含关键词
+            "text": content
         }
     }
+    
     try:
-        response = requests.post(DINGTALK_WEBHOOK, headers=headers, data=json.dumps(data))
-        if response.status_code == 200:
-            print("通知发送成功")
+        logger("正在推送消息至钉钉...")
+        res = requests.post(DINGTALK_WEBHOOK, data=json.dumps(payload), headers=headers, timeout=5)
+        if res.status_code == 200:
+            logger("钉钉推送成功！")
         else:
-            print(f"通知发送失败，钉钉返回: {response.text}")
+            logger(f"钉钉推送失败，返回码: {res.status_code}, 内容: {res.text}")
     except Exception as e:
-        print(f"请求发送异常: {e}")
+        logger(f"推送过程发生异常: {e}")
 
 if __name__ == "__main__":
-    print("开始执行网站批量巡检...")
-    report = check_websites(TARGET_URLS)
-    send_dingtalk_msg(report)
+    try:
+        report_content = monitor()
+        send_to_dingtalk(report_content)
+        logger("任务全部完成。")
+    except KeyboardInterrupt:
+        logger("用户中止了运行。")
+    except Exception as e:
+        logger(f"脚本崩溃: {e}")
