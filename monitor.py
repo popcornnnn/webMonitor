@@ -6,7 +6,7 @@ from datetime import datetime
 # ================= 配置区 =================
 # 使用字典定义多个需要监控的网站：{"自定义名称": "网址"}
 TARGET_URLS = {
-    "91": "https://your-blog.com",
+    "91": "https://73806844.gallons74.vip/sFDbCYTmLK.php/index/login",
     "果六郎": "https://sys.gllguoliulang.com/store/login/index.html"
 }
 
